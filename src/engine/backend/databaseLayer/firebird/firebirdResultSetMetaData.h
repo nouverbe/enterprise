@@ -4,11 +4,13 @@
 #include "backend/databaseLayer/resultSetMetaData.h"
 #include "engine/ibase.h"
 
+#include <vector>
+
 class ibDatabaseResultSetMetaDataFirebird : public ibResultSetMetaData
 {
 public:
-	// ctor
-	ibDatabaseResultSetMetaDataFirebird(XSQLDA* pFields);
+	// ctor: the descriptor and the columns' names whole, both the result set's
+	ibDatabaseResultSetMetaDataFirebird(XSQLDA* pFields, const std::vector<ibString>& fieldNames);
 
 	// dtor
 	virtual ~ibDatabaseResultSetMetaDataFirebird() { }
@@ -21,6 +23,7 @@ public:
 private:
 	XSQLVAR* GetVariable(int nField);
 	XSQLDA* m_pFields;
+	const std::vector<ibString>& m_fieldNames;
 };
 
 #endif // __FIREBIRD_RESULT_SET_METADATA_H__

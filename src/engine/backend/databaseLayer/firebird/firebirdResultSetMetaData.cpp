@@ -1,9 +1,9 @@
 #include "firebirdResultSetMetaData.h"
 
 // ctor
-ibDatabaseResultSetMetaDataFirebird::ibDatabaseResultSetMetaDataFirebird(XSQLDA* pFields)
+ibDatabaseResultSetMetaDataFirebird::ibDatabaseResultSetMetaDataFirebird(XSQLDA* pFields, const std::vector<ibString>& fieldNames)
+	: m_pFields(pFields), m_fieldNames(fieldNames)
 {
-	m_pFields = pFields;
 }
 
 int ibDatabaseResultSetMetaDataFirebird::GetColumnType(int i)
@@ -60,13 +60,7 @@ int ibDatabaseResultSetMetaDataFirebird::GetColumnSize(int i)
 
 ibString ibDatabaseResultSetMetaDataFirebird::GetColumnName(int i)
 {
-	XSQLVAR* pVar = GetVariable(i);
-	if (pVar)
-	{
-		ibString columnName = ConvertFromUnicodeStream(pVar->synonymname);
-		return columnName;
-	}
-	return ibEmptyString;
+	return i >= 1 && static_cast<size_t>(i) <= m_fieldNames.size() ? m_fieldNames[static_cast<size_t>(i) - 1] : ibString();
 }
 
 int ibDatabaseResultSetMetaDataFirebird::GetColumnCount()

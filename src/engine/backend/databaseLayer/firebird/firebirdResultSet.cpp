@@ -8,6 +8,7 @@
 #include <charconv>   // std::to_chars — a floating value's digits, with a point whatever the locale
 #include <limits>     // std::numeric_limits<float>::digits10 — the decimal digits a float carries through itself
 #include <cstring>
+#include <string>
 
 ibDatabaseResultSetFirebird::ibDatabaseResultSetFirebird(ibInterfaceFirebird* pInterface)
 	: ibDatabaseResultSet()
@@ -34,6 +35,7 @@ ibDatabaseResultSetFirebird::ibDatabaseResultSetFirebird(ibInterfaceFirebird* pI
 	m_bManageTransaction = bManageTrans;
 
 	AllocateFieldSpace();
+	ReadFieldNames();
 	PopulateFieldLookupMap();
 }
 
@@ -711,16 +713,67 @@ void ibDatabaseResultSetFirebird::FreeFieldSpace()
 	// struct.
 }
 
+// ⭐ THE NAMES THE STATEMENT GAVE ITS COLUMNS, WHOLE. The descriptor has room for 31 characters of one, and the engine
+// gives a column 63: a longer name came back cut, its field was "not found in the resultset", and a reader that swallows
+// that read nothing where a figure stood (`fld1172_NOpeningExpandedBalanceDr` as zero, 2026-12-26). So where a name
+// fills its room the statement itself is asked for all of them; every other statement costs no call more.
+void ibDatabaseResultSetFirebird::ReadFieldNames()
+{
+	m_fieldNames.clear();
+	bool cut = false;
+	const XSQLVAR* pVar = m_pFields->sqlvar;
+	for (int i = 0; i < m_pFields->sqld; i++, pVar++)
+	{
+		m_fieldNames.push_back(ConvertFromUnicodeStream(pVar->synonymname));
+		cut = cut || pVar->synonymname_length >= static_cast<ISC_SHORT>(sizeof(pVar->synonymname) - 1);
+	}
+
+	std::vector<char> answer(cut ? 32000 : 0);
+	for (int next = 1; cut && next <= m_pFields->sqld; )
+	{
+		// From the column `next` on: an answer that does not fit ends with isc_info_truncated, and the rest is asked again.
+		const char request[] = { isc_info_sql_sqlda_start, 2, static_cast<char>(next & 0xFF), static_cast<char>((next >> 8) & 0xFF),
+			isc_info_sql_select, isc_info_sql_describe_vars, isc_info_sql_sqlda_seq, isc_info_sql_synonym, isc_info_sql_describe_end };
+		ISC_STATUS_ARRAY status;
+		if (m_pInterface->GetIscDsqlSqlInfo()(status, &m_pStatement, sizeof(request), request,
+			static_cast<short>(answer.size()), answer.data()) != 0)
+		{
+			ibJournalWarning(ibT("db.firebird"), ibT("A result has a column name longer than its descriptor holds, and the statement did not give it"));
+			return;
+		}
+
+		const int asked = next;
+		int column = 0;
+		const char* at = answer.data();
+		const char* const end = at + answer.size();
+		while (at < end && *at != isc_info_end && *at != isc_info_truncated)
+		{
+			const char item = *at++;
+			if (item == isc_info_sql_select || item == isc_info_sql_describe_end)
+				continue;   // said alone
+			const short length = static_cast<short>(m_pInterface->GetIscVaxInteger()(at, 2));
+			at += 2;
+			if (item == isc_info_sql_sqlda_seq)
+				column = static_cast<int>(m_pInterface->GetIscVaxInteger()(at, length));
+			else if (item == isc_info_sql_synonym && column >= next && column <= m_pFields->sqld)
+			{
+				m_fieldNames[static_cast<size_t>(column) - 1] = ConvertFromUnicodeStream(std::string(at, static_cast<size_t>(length)).c_str());
+				next = column + 1;
+			}
+			at += length;
+		}
+		if (next == asked)
+			return;   // nothing more was said
+	}
+}
+
 void ibDatabaseResultSetFirebird::PopulateFieldLookupMap()
 {
 	m_FieldLookupMap.clear();
 
-	// Iterate through all the XSQLVAR structures mapping their synonymname fields to their positions in the XSQLDA->sqlvar array
-	XSQLVAR* pVar = m_pFields->sqlvar;
-	for (int i = 0; i < m_pFields->sqld; i++, pVar++)
-	{
-		m_FieldLookupMap[ConvertFromUnicodeStream(pVar->synonymname)] = i;   // as written: the map itself is case-blind (StringToIntMap)
-	}
+	// Every column's name to its position in the XSQLDA->sqlvar array
+	for (size_t i = 0; i < m_fieldNames.size(); i++)
+		m_FieldLookupMap[m_fieldNames[i]] = static_cast<int>(i);   // as written: the map itself is case-blind (StringToIntMap)
 }
 
 // ⭐ FOUND, NOT WALKED. A field is asked for by name once per CELL — the column codec reads every value by
@@ -764,7 +817,7 @@ void ibDatabaseResultSetFirebird::InterpretErrorCodes()
 
 ibResultSetMetaData* ibDatabaseResultSetFirebird::GetMetaData()
 {
-	ibResultSetMetaData* pMetaData = new ibDatabaseResultSetMetaDataFirebird(m_pFields);
+	ibResultSetMetaData* pMetaData = new ibDatabaseResultSetMetaDataFirebird(m_pFields, m_fieldNames);
 	LogMetaDataForCleanup(pMetaData);
 	return pMetaData;
 }

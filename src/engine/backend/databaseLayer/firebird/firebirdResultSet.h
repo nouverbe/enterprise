@@ -6,6 +6,8 @@
 #include "backend/databaseLayer/databaseResultSet.h"
 #include "firebirdInterface.h"
 
+#include <vector>
+
 class ibDatabaseResultSetFirebird : public ibDatabaseResultSet
 {
 public:
@@ -52,10 +54,12 @@ private:
 
 	void AllocateFieldSpace();
 	void FreeFieldSpace();
+	void ReadFieldNames();
 	void PopulateFieldLookupMap();
 
 	void InterpretErrorCodes();
 
+	std::vector<ibString> m_fieldNames;   // whole, in the order of the columns — the metadata reads them here
 	StringToIntMap m_FieldLookupMap;
 
 	// The database and transaction handles are needed to retrieve BLOB objects
