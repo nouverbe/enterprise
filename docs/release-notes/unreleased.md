@@ -2196,7 +2196,8 @@ Since [v2.0.0-preview.1](v2.0.0-preview.1.md).
   opening and closing pairs `<Resource>OpeningExpandedBalanceDr` / `Cr`, `<Resource>ClosingExpandedBalanceDr` / `Cr` in
   `BalanceAndTurnovers`: each key of the balance on the side it stands on, added up to the rows the query reads. An
   account whose sub-ledgers stand on both sides shows both in a trial balance, where the folded pair shows their
-  difference; keys that net to nothing are still a row when the pair is asked for (#979).
+  difference; keys that net to nothing are still a row when the pair is asked for (#979). The database splits and adds
+  them up, so a trial balance with the pair costs what one without it does; by document it is made in memory.
 - **A Firebird result's column is found by its whole name.** The driver read 31 characters of a name, so a longer one was
   "not found in the resultset" and what it held was read as nothing.
 - **An accounting register's `BalanceAndTurnovers` by document has the interval's boundaries.** The fill method was
