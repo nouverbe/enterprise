@@ -2202,6 +2202,9 @@ Since [v2.0.0-preview.1](v2.0.0-preview.1.md).
   interval kept a row for every key settled before it: no balance at either end and no turnover between.
 - **A Firebird result's column is found by its whole name.** The driver read 31 characters of a name, so a longer one was
   "not found in the resultset" and what it held was read as nothing.
+- **A column the database did not return is a refusal, not an empty value.** A read whose statement lacked a column gave
+  that column's empty value on every row - a zero, a blank date - and said nothing; it now stops and names the column. A
+  single stored value its column cannot hold still reads as empty, with the rest of the row as it is.
 - **An accounting register's `BalanceAndTurnovers` by document has the interval's boundaries.** The fill method was
   not read. With `Recorder` or `Record`, `MovementsAndBoundaries` now adds a row of every key at the beginning of the
   interval and at its end, with the balance it enters and leaves with and no turnovers, so a report by document opens

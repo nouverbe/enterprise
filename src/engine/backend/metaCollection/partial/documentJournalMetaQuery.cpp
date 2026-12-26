@@ -9,8 +9,6 @@
 #include "backend/featureOption/featureOptionGate.h"               // ibFeatureOptionGate::IsAvailable — a document this base does not use is not added
 #include "backend/metaData.h"
 #include "backend/databaseLayer/databaseQueryBuilder.h"           // L2 — the journal's fields over the union
-#include "backend/databaseLayer/databaseLayerException.h"         // ibDatabaseLayerException — a type read from no field
-#include "backend/databaseLayer/databaseErrorCodes.h"             // DATABASE_LAYER_FIELD_NOT_IN_RESULTSET
 #include "backend/query/columnLayout.h"                         // DescribeColumnLayout, ibSqlAliasOf, ibFieldSuffix — the fields a column lies in
 #include "backend/query/dataQueryBuilder.h"                       // the union of the documents' reads, each under the policy
 #include "backend/query/queryException.h"                         // ibBackendQueryException — documents no statement reads together
@@ -142,27 +140,18 @@ std::vector<ibColumnSlot> ibDocumentJournalQueryable::ibTypeColumn::DescribeLayo
 }
 
 // Read by the reference's field name - the only one there is - unless the reader was given a name of its own, as the
-// moment is read (commonObjectMetaQuery.cpp). A result without the field is the codec's answer to the same fault: the
-// typed empty, and false.
+// moment is read (commonObjectMetaQuery.cpp).
 bool ibDocumentJournalQueryable::ibTypeColumn::ReadValue(const ibString& fieldName, const ibMetaData* /*metaData*/,
 	ibValue& retValue, ibQueryResult& result, bool /*createData*/) const
 {
 	const bool aliased = !fieldName.IsEmpty() && !fieldName.IsSameAs(GetPhysicalName(), false);
 	const ibString field = (aliased ? fieldName : m_ref->GetPhysicalName()) + ibFieldSuffix(ibColumnRole::ReferenceType);
-	try {
-		const ibClassId clsid = static_cast<ibClassId>(result.GetResultLong(field));
-		if (clsid != 0)
-			retValue = new ibValueType(clsid);
-		else
-			retValue = AdjustValue();
-		return true;
-	}
-	catch (const ibDatabaseLayerException& err) {
-		if (err.GetDriverErrorCode() != DATABASE_LAYER_FIELD_NOT_IN_RESULTSET)
-			throw;
+	const ibClassId clsid = static_cast<ibClassId>(result.GetResultLong(field));
+	if (clsid != 0)
+		retValue = new ibValueType(clsid);
+	else
 		retValue = AdjustValue();
-		return false;
-	}
+	return true;
 }
 
 // …and a comparison binds a type's class there: `WHERE DocumentType = &Kind` is the reference's type field against it.

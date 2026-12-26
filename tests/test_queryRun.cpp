@@ -640,6 +640,53 @@ TEST_F(QueryRunFix, AnIsNullOfReferencesIsReadOneLevelDown) {
 	EXPECT_EQ(references, 2);
 }
 
+// ⭐ A BAD CELL IS EMPTY, A MISSING COLUMN IS REFUSED BY NAME. A date tagged as a reference is one cell's fault: it reads as
+// no date, and the cells beside it and the rows after it as they are. A date the statement did not select is the
+// statement's: it read as no date on every row, and an expanded balance stood at zero with nothing said (2026-12-26).
+TEST_F(QueryRunFix, ABadCellIsEmptyAndAMissingColumnIsRefusedByName) {
+	const auto when = sale->GetDocumentDate()->GetQueryColumn();
+	const auto number = sale->GetDocumentNumber()->GetQueryColumn();
+	const ibString table = sale->GetQueryable()->GetQueryTableName();
+	db->RunQuery(wxT("%s"), wxT("UPDATE ") + table
+		+ wxT(" SET ") + when->GetPhysicalName() + ibFieldSuffix(ibColumnRole::Discriminator) + ibString::Format(wxT(" = %d"), static_cast<int>(ibFieldTypes_Reference))
+		+ wxT(" WHERE ") + number->GetPhysicalName() + ibFieldSuffix(ibColumnRole::Number) + wxT(" = 2"));
+
+	const auto fieldsOf = [](const ibBackendQueryColumn& column, std::vector<ibQueryProjItem>& items) {
+		for (const ibString& field : ColumnFieldNames(column))
+			items.push_back({ ibCol(field), field });
+	};
+	std::vector<ibQueryProjItem> both, numberAlone;
+	fieldsOf(*when, both);
+	fieldsOf(*number, both);
+	fieldsOf(*number, numberAlone);
+
+	ibDatabaseQueryBuilder read;
+	ibQueryResult rows = read.ExecuteIR(ibQueryIR(ibProject(ibScan(table), std::move(both))));
+	int count = 0;
+	while (rows.Next()) {
+		ibValue at, no;
+		when->ReadValue(when->GetPhysicalName(), cfg.get(), at, rows);
+		number->ReadValue(number->GetPhysicalName(), cfg.get(), no, rows);
+		EXPECT_EQ(at.IsEmpty(), no.GetInteger() == 2) << no.GetInteger();
+		if (no.GetInteger() != 2)
+			EXPECT_TRUE(at.GetDate() == ibDateTime(2025, 7, no.GetInteger(), 10, 0, 0)) << no.GetInteger();
+		++count;
+	}
+	EXPECT_EQ(count, 3);
+
+	ibDatabaseQueryBuilder narrow;
+	ibQueryResult numbers = narrow.ExecuteIR(ibQueryIR(ibProject(ibScan(table), std::move(numberAlone))));
+	ASSERT_TRUE(numbers.Next());
+	ibValue at;
+	try {
+		when->ReadValue(when->GetPhysicalName(), cfg.get(), at, numbers);
+		FAIL() << "a column nobody selected was read";
+	}
+	catch (const ibCoreException& err) {
+		EXPECT_NE(err.GetErrorDescription().Find(when->GetName()), ibNOT_FOUND) << err.GetErrorDescription().ToStdString();
+	}
+}
+
 // A walk inside a CASE branch on the joined side of a LEFT JOIN is read through the rows one level down, and the select
 // that carries it publishes it under the name it is read by (#742: "Column unknown Q_SUB0.OUT_…"); a joined nested query
 // the same.

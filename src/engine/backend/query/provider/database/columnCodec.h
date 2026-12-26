@@ -104,9 +104,7 @@ public:
 	//  this codec's HasReference + the shared spread driver, so the two stay byte-identical.)
 
 private:
-	// The tag switch itself, WITHOUT the "no such field" guard ReadValue wraps it in. The guard is
-	// what turns a missing field into an answer the caller can act on, so the unguarded shape is not
-	// offered: asking for it would be asking for the failure the guard exists to prevent.
+	// The tag switch itself. ReadValue names the column in the refusal of a result that does not carry it.
 	static bool ReadTaggedValue(const ibString& fieldName, const ibBackendQueryColumn& col, const ibMetaData* metaData,
 	                            ibValue& retValue, ibQueryResult& result, bool createData);
 };

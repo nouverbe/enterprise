@@ -2929,6 +2929,11 @@ msgstr ""
 msgid "Query layer failed to prepare statement: %s"
 msgstr ""
 
+#: src/engine/backend/query/provider/database/columnCodec.cpp
+#, c-format
+msgid "The database's answer has no column '%s'. %s"
+msgstr ""
+
 #: src/engine/backend/databaseLayer/databaseQueryBuilder.cpp:163
 #, c-format
 msgid ""

@@ -2968,6 +2968,11 @@ msgstr "Чтению внутри хранимой гранулярности п
 msgid "Query layer failed to prepare statement: %s"
 msgstr "Слою запросов не удалось подготовить оператор: %s"
 
+#: src/engine/backend/query/provider/database/columnCodec.cpp
+#, c-format
+msgid "The database's answer has no column '%s'. %s"
+msgstr "В ответе базы нет колонки «%s». %s"
+
 #: src/engine/backend/databaseLayer/databaseQueryBuilder.cpp:163
 #, c-format
 msgid ""

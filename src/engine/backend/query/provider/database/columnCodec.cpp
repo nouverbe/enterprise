@@ -408,20 +408,15 @@ static bool TagFitsColumn(const ibBackendQueryColumn& col, ibFieldTypes tag)
 	}
 }
 
-// ⭐ "I HAVE NO SUCH VALUE" IS AN ANSWER, NOT A CATASTROPHE.
+// ⭐⭐ A BAD CELL IS EMPTY, A MISSING COLUMN IS A REFUSAL — two faults, told apart before the read.
 //
-// The result set not carrying a field this column needs is a fact about ONE cell — the codec says so
-// the way it already says everything else, by returning false with the column's typed empty in hand,
-// and the CALLER decides: a portion read swallows it and keeps the other rows, a write or a targeted
-// read lets it travel. Before, it propagated no matter who asked, so a single unreadable cell took a
-// whole list page with it.
+// A cell whose tag its column cannot hold is ONE cell's fault: TagFitsColumn above answers it from the column's own
+// type, the typed empty is read, and the other cells and rows are read as they are. A field the column does have and
+// the result does not carry is the STATEMENT's fault, the same on every row, so it travels, with the column named.
 //
-// Costs nothing on the normal path — the guard is an exception handler, entered only when the fault
-// actually happens — and the ordinary form of this fault does not even reach it: TagFitsColumn above
-// answers from the column's own type before any sub-field is named.
-//
-// ONLY this fault. A dropped connection or a driver failure is a fault of the READ, not of the cell,
-// and still travels: degrading those would paint blank rows over a database that stopped answering.
+// It was the typed empty as well (2026-08-15, when one such cell took a whole list page with it), and a wrong
+// statement read as a right answer: an expanded balance as zero on every row (2026-12-26), a report's computed field
+// as empty 496 times (2026-08-24). In the journals of three days' work nothing but such a statement ever came here.
 bool ibColumnCodec::ReadValue(const ibString& fieldName,
 	const ibBackendQueryColumn& col, const ibMetaData* metaData, ibValue& retValue, ibQueryResult& result, bool createData)
 {
@@ -431,8 +426,8 @@ bool ibColumnCodec::ReadValue(const ibString& fieldName,
 	catch (const ibDatabaseLayerException& err) {
 		if (err.GetDriverErrorCode() != DATABASE_LAYER_FIELD_NOT_IN_RESULTSET)
 			throw;
-		retValue = ibValueTypeDescription::AdjustValue(col.GetTypeDesc(), metaData);
-		return false;
+		ibDatabaseLayerException::Throw(err.GetKind(), err.GetDriverErrorCode(), err.GetSqlState(),
+			ibString::Format(_("The database's answer has no column '%s'. %s"), col.GetName(), err.GetErrorDescription()));
 	}
 }
 
