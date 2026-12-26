@@ -67,7 +67,7 @@ struct McpFormLayout : ::testing::Test {
 	}
 };
 
-bool Run(const wxChar* tool, const ibDataNode& params, ibDataNode& result, ibString& refusal)
+bool CallTool(const wxChar* tool, const ibDataNode& params, ibDataNode& result, ibString& refusal)
 {
 	const ibMcpTool* const found = ibFindMcpTool(tool);
 	return found != nullptr && found->Call(params, result, refusal);
@@ -93,7 +93,7 @@ std::string TreeOf(std::int64_t formId, std::map<std::string, std::int64_t>& ids
 	ibDataNode params, got;
 	ibString refusal;
 	params.AddField(ibT("form"), ibDataValue::Int(formId));
-	if (!Run(wxT("form_get"), params, got, refusal))
+	if (!CallTool(wxT("form_get"), params, got, refusal))
 		return refusal.ToStdString();
 	const std::function<std::string(const ibDataNode&, const ibChar*)> line = [&](const ibDataNode& node, const ibChar* key) {
 		std::string said;
@@ -150,7 +150,7 @@ TEST_F(McpFormLayout, ATreeIsDrawnInOneCall_AndARefusedOneLeavesTheFormAsItWas)
 	ibString refusal;
 	params.AddField(ibT("form"), ibDataValue::Int(formId));
 	params.SetValue(ibT("command"), ibString(ibT("Act")));
-	ASSERT_TRUE(Run(wxT("form_add"), params, result, refusal)) << refusal.ToStdString();
+	ASSERT_TRUE(CallTool(wxT("form_add"), params, result, refusal)) << refusal.ToStdString();
 
 	// THE TREE — a header with a button bound to the command and a caption, pages under it.
 	ibDataNode layout = Item({}, {
@@ -162,7 +162,7 @@ TEST_F(McpFormLayout, ATreeIsDrawnInOneCall_AndARefusedOneLeavesTheFormAsItWas)
 			Item({ { wxT("class"), wxT("Page") }, { wxT("name"), wxT("Second") } }) }) });
 	layout.AddField(ibT("form"), ibDataValue::Int(formId));
 	result = ibDataNode();
-	ASSERT_TRUE(Run(wxT("form_layout"), layout, result, refusal)) << refusal.ToStdString();
+	ASSERT_TRUE(CallTool(wxT("form_layout"), layout, result, refusal)) << refusal.ToStdString();
 
 	std::map<std::string, std::int64_t> ids;
 	const std::string drawn = "Header[Fill,Hint],Sections[First,Second]";
@@ -183,7 +183,7 @@ TEST_F(McpFormLayout, ATreeIsDrawnInOneCall_AndARefusedOneLeavesTheFormAsItWas)
 	refused.AddField(ibT("form"), ibDataValue::Int(formId));
 	refused.AddField(ibT("parent"), ibDataValue::Int(ids["First"]));
 	result = ibDataNode();
-	EXPECT_FALSE(Run(wxT("form_layout"), refused, result, refusal));
+	EXPECT_FALSE(CallTool(wxT("form_layout"), refused, result, refusal));
 	EXPECT_TRUE(refusal.StartsWith(ibT("Late: Lost: "))) << refusal.ToStdString();
 	EXPECT_EQ(drawn, TreeOf(formId, ids));
 
@@ -194,7 +194,7 @@ TEST_F(McpFormLayout, ATreeIsDrawnInOneCall_AndARefusedOneLeavesTheFormAsItWas)
 	moved.AddField(ibT("parent"), ibDataValue::Int(ids["First"]));
 	result = ibDataNode();
 	refusal.clear();
-	ASSERT_TRUE(Run(wxT("form_layout"), moved, result, refusal)) << refusal.ToStdString();
+	ASSERT_TRUE(CallTool(wxT("form_layout"), moved, result, refusal)) << refusal.ToStdString();
 	EXPECT_EQ("Header[Fill],Sections[First[Moved],Second]", TreeOf(formId, ids));
 	EXPECT_EQ(hint, ids["Moved"]);
 }
@@ -239,7 +239,7 @@ TEST_F(McpFormLayout, AColumnTakesItsTypeAsItIsSaid_AndAnUnknownOneIsRefused)
 	params.AddField(ibT("form"), ibDataValue::Int(formId));
 	params.SetValue(ibT("attribute"), ibString(ibT("Sums")));
 	params.SetValue(ibT("type"), ibString(ibT("ValueTable")));
-	ASSERT_TRUE(Run(wxT("form_add"), params, result, refusal)) << refusal.ToStdString();
+	ASSERT_TRUE(CallTool(wxT("form_add"), params, result, refusal)) << refusal.ToStdString();
 
 	// One column, Total, its Type as given; the node of the type it holds then, null when refused.
 	const auto setType = [&](const ibDataValue& type) -> std::optional<ibDataNode> {
@@ -252,7 +252,7 @@ TEST_F(McpFormLayout, AColumnTakesItsTypeAsItIsSaid_AndAnUnknownOneIsRefused)
 		columns.SetValue(ibT("property"), ibString(ibT("Columns")));
 		columns.AddField(ibT("value"), ibDataValue::Array(std::vector<ibDataValue>{ ibDataValue::Child(column) }));
 		refusal.clear();
-		if (!Run(wxT("form_set"), columns, answer, refusal))
+		if (!CallTool(wxT("form_set"), columns, answer, refusal))
 			return std::nullopt;
 		return answer.FindField(ibT("value"))->AsArray()[0].AsChild()->FindField(ibT("Type"))->AsChild();
 	};
@@ -272,7 +272,7 @@ TEST_F(McpFormLayout, AColumnTakesItsTypeAsItIsSaid_AndAnUnknownOneIsRefused)
 		return ibDataValue::Child(whole);
 	};
 	const auto idOf = [](const ibDataNode& type) {
-		const std::vector<ibDataValue> types = type.FindField(ibT("Types"))->AsArray();
+		const auto types = type.FindField(ibT("Types"))->AsArray();
 		return types.size() == 1 ? types[0].AsChild()->GetValue<ibString>(ibT("TypeId")) : ibString();
 	};
 	const ibString number = ibString::Format(ibT("%llu"), static_cast<unsigned long long>(g_valueNumberCLSID));
@@ -307,7 +307,7 @@ TEST_F(McpFormLayout, AColumnTakesItsTypeAsItIsSaid_AndAnUnknownOneIsRefused)
 	ibDataNode asked, got;
 	asked.AddField(ibT("form"), ibDataValue::Int(formId));
 	asked.SetValue(ibT("attribute"), ibString(ibT("Sums")));
-	ASSERT_TRUE(Run(wxT("form_control"), asked, got, refusal)) << refusal.ToStdString();
+	ASSERT_TRUE(CallTool(wxT("form_control"), asked, got, refusal)) << refusal.ToStdString();
 	for (const ibDataValue& property : got.FindField(ibT("properties"))->AsArray())
 		if (property.AsChild()->GetValue<ibString>(ibT("name")).IsSameAs(ibT("Columns")))
 			EXPECT_EQ(idOf(*property.AsChild()->FindField(ibT("value"))->AsArray()[0].AsChild()->FindField(ibT("Type"))->AsChild()), number);
