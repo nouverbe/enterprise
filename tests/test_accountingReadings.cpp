@@ -571,6 +571,24 @@ TEST_F(AccountingReadings, ExpandedBalance_BoundariesOfKeysThatNetToNothing_AreS
 	}
 }
 
+TEST_F(AccountingReadings, BalanceAndTurnovers_AKeySettledBeforeTheInterval_IsNoRow)
+{
+	if (!ready) return;
+	// 10 and 11 March: shipped 100 and paid. 12 March: another ships us 40.
+	ASSERT_NO_FATAL_FAILURE(Post(ibAccountingRecordType::eDebit, wxT("Owes us"), 100));
+	ASSERT_NO_FATAL_FAILURE(Post(ibAccountingRecordType::eCredit, wxT("Owes us"), 100));
+	ASSERT_NO_FATAL_FAILURE(Post(ibAccountingRecordType::eCredit, wxT("We owe"), 40));
+
+	// April, by the counterparty: the settled one has no balance at either edge and nothing moved.
+	const std::map<ibString, ibValue> april = { { wxT("From"), ibValue(ibDateTime(2026, 4, 1, 0, 0, 0)) }, { wxT("To"), ibValue(ibDateTime(2026, 4, 30, 23, 59, 59)) } };
+	const std::vector<std::map<ibString, ibValue>> rows = Rows(
+		wxT("SELECT L.AccountDimension1 AS Who, L.AmountClosingBalanceCr AS CloseCr ")
+		wxT("FROM AccountingRegister.Ledger.BalanceAndTurnovers(&From, &To) AS L"), { wxT("Who"), wxT("CloseCr") }, april);
+	ASSERT_EQ(rows.size(), 1u);
+	EXPECT_EQ(rows.front().at(wxT("Who")).GetString().ToStdString(), "We owe");
+	EXPECT_EQ(0, rows.front().at(wxT("CloseCr")).GetNumber().Compare(ibNumber(40))) << rows.front().at(wxT("CloseCr")).GetNumber().ToString();
+}
+
 TEST_F(AccountingReadings, BalanceAndTurnovers_ByRecorderWithBoundaries_OpensAndClosesTheInterval)
 {
 	if (!ready) return;

@@ -1666,6 +1666,14 @@ ibQueryExprPtr FigureWhereKept(const ibQueryExprPtr& kept, const ibQueryExprPtr&
 	return kept ? ibCase({ { kept, figure } }, nullptr) : figure;
 }
 
+// ⭐ A ROW WITH NOTHING TO REPORT IS NO ROW — the test a reading keeps its rows by, a figure at a time: `any` of the
+// figures before, or this one, is not zero. Null `any` — this is the first.
+ibQueryExprPtr OrNonZero(const ibQueryExprPtr& any, const ibQueryExprPtr& figure)
+{
+	const ibQueryExprPtr one = ibBinOp(ibQueryBinOp::Ne, figure, ibRegTypedZero());
+	return any ? ibBinOp(ibQueryBinOp::Or, any, one) : one;
+}
+
 // Does any resource of the register depend on the account for being kept? When none does, a reading
 // needs no join to the chart for it.
 bool AnyFigureKeptByKind(const ibValueMetaObjectAccountingRegister* reg)
@@ -5561,10 +5569,7 @@ ibQueryRelPtr PeriodisedOnServer(const ibValueMetaObjectAccountingRegister* reg,
 	for (const ibColumnSlot& slot : movementFields)
 		projection.push_back({ ibCol(aR, slot.m_name), slot.m_name });
 	ibQueryExprPtr anyFigure;
-	const auto nonZero = [&anyFigure](const ibQueryExprPtr& figure) {
-		const ibQueryExprPtr one = ibBinOp(ibQueryBinOp::Ne, figure, ibRegTypedZero());
-		anyFigure = anyFigure ? ibBinOp(ibQueryBinOp::Or, anyFigure, one) : one;
-	};
+	const auto nonZero = [&anyFigure](const ibQueryExprPtr& figure) { anyFigure = OrNonZero(anyFigure, figure); };
 	for (const auto resource : reg->GetResourceArrayObject()) {
 		if (resource == nullptr)
 			continue;
@@ -6034,10 +6039,7 @@ ibQueryRelPtr ibAcctBalanceQueryable::GetSourceRelation(const ibString& alias) c
 	// drops a key whose sides both sum to zero, but a key debited and credited alike keeps two sides that fold to
 	// nothing, and it came back as a row of zeros (#711).
 	ibQueryExprPtr anyFigure;
-	const auto nonZero = [&anyFigure](const ibQueryExprPtr& figure) {
-		const ibQueryExprPtr one = ibBinOp(ibQueryBinOp::Ne, figure, ibRegTypedZero());
-		anyFigure = anyFigure ? ibBinOp(ibQueryBinOp::Or, anyFigure, one) : one;
-	};
+	const auto nonZero = [&anyFigure](const ibQueryExprPtr& figure) { anyFigure = OrNonZero(anyFigure, figure); };
 
 	for (const auto resource : m_reg->GetResourceArrayObject()) {
 		if (resource == nullptr)
@@ -6341,6 +6343,13 @@ ibQueryRelPtr ibAcctBalanceAndTurnoverQueryable::GetSourceRelation(const ibStrin
 	for (const ibString& name : keyNames)
 		projection.push_back({ ibCol(innerAlias, name), name });
 
+	// ⭐ A KEY WITH NO BALANCE AT EITHER EDGE AND NO TURNOVER BETWEEN is no row, judged on the folded pairs as by a period
+	// (PeriodisedOnServer) and as in memory. The read above drops a key whose sides all sum to zero; one settled before
+	// the interval keeps two sides that fold to nothing, and a trial balance by analytics carried a line of zeros for
+	// each (167 of them on the demo ledger, 2026-12-26).
+	ibQueryExprPtr anyFigure;
+	const auto nonZero = [&anyFigure](const ibQueryExprPtr& figure) { anyFigure = OrNonZero(anyFigure, figure); };
+
 	// The turnovers pass through UNFOLDED — see the note above the gate — and carry their sideless
 	// reading with them: what moved on balance.
 	for (const auto resource : m_reg->GetResourceArrayObject()) {
@@ -6354,6 +6363,8 @@ ibQueryRelPtr ibAcctBalanceAndTurnoverQueryable::GetSourceRelation(const ibStrin
 		projection.push_back({ FigureWhereKept(kept, turnDr), FigureField(resource, ibAcctFigure::TurnoverDr) });
 		projection.push_back({ FigureWhereKept(kept, turnCr), FigureField(resource, ibAcctFigure::TurnoverCr) });
 		projection.push_back({ FigureWhereKept(kept, ibBinOp(ibQueryBinOp::Sub, turnDr, turnCr)), FigureField(resource, ibRegFigure::Turnover) });
+		nonZero(turnDr);
+		nonZero(turnCr);
 	}
 
 	const ibQueryExprPtr accountType = ibCol(chartAlias, ibRegValueField(chart->GetAccountType()));
@@ -6377,6 +6388,12 @@ ibQueryRelPtr ibAcctBalanceAndTurnoverQueryable::GetSourceRelation(const ibStrin
 		projection.push_back({ FigureWhereKept(kept, balance), netName });
 		projection.push_back({ FigureWhereKept(kept, expanded.first),  expandedDebitName });
 		projection.push_back({ FigureWhereKept(kept, expanded.second), expandedCreditName });
+		nonZero(folded.first);
+		nonZero(folded.second);
+		if (split) {   // keys that net to nothing are still a row where the pair is read
+			nonZero(expanded.first);
+			nonZero(expanded.second);
+		}
 	};
 
 	for (const auto resource : m_reg->GetResourceArrayObject()) {
@@ -6395,7 +6412,7 @@ ibQueryRelPtr ibAcctBalanceAndTurnoverQueryable::GetSourceRelation(const ibStrin
 			FigureField(resource, ibAcctFigure::ClosingExpandedBalanceDr), FigureField(resource, ibAcctFigure::ClosingExpandedBalanceCr));
 	}
 
-	return ibSubquery(ibProject(joined, std::move(projection)), alias);
+	return ibSubquery(ibProject(anyFigure ? ibFilter(joined, anyFigure) : joined, std::move(projection)), alias);
 }
 
 ibQueryRamTable ibAcctBalanceAndTurnoverQueryable::ComputeRows(const std::vector<ibQueryCondition>& /*extra*/) const

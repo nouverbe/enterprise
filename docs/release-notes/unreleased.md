@@ -2198,6 +2198,8 @@ Since [v2.0.0-preview.1](v2.0.0-preview.1.md).
   account whose sub-ledgers stand on both sides shows both in a trial balance, where the folded pair shows their
   difference; keys that net to nothing are still a row when the pair is asked for (#979). The database splits and adds
   them up, so a trial balance with the pair costs what one without it does; by document it is made in memory.
+- **A trial balance by analytics has no lines of zeros.** An accounting register's `BalanceAndTurnovers` over a whole
+  interval kept a row for every key settled before it: no balance at either end and no turnover between.
 - **A Firebird result's column is found by its whole name.** The driver read 31 characters of a name, so a longer one was
   "not found in the resultset" and what it held was read as nothing.
 - **An accounting register's `BalanceAndTurnovers` by document has the interval's boundaries.** The fill method was
