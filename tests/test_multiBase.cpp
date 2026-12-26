@@ -38,6 +38,8 @@
 #include "backend/databaseLayer/databaseQueryBuilder.h"        // the users' table, made by hand
 #include "backend/databaseLayer/sqllite/sqliteDatabaseLayer.h"
 #include "backend/job/jobManager.h"                     // a background run, bound to a session or named a user
+#include "backend/metaCollection/metaObject.h"          // an object of the application being edited
+#include "backend/metadataApplication.h"                // the application an unload carries
 #include "backend/restructureInfo.h"                    // the gate a save asks, and what it leaves held (#404)
 #include "backend/session/session.h"
 #include "backend/session/sessionHolder.h"
@@ -45,6 +47,7 @@
 #include "backend/session/sessionException.h"          // single-user mode refused: OthersActive
 #include "backend/session/sessionSnapshot.h"           // the rows the acquire read
 #include "backend/userInfo.h"                          // the account a session is let in by
+#include "core/zip/zip.h"                              // an unload read back
 
 // A run that names its user — the engine's start, not offered to script (ibBackgroundRequest::m_runAsUser).
 struct JobLaunchAccess {
@@ -475,6 +478,73 @@ TEST(SingleUserBesideTheHost, TheUnloadTakesTheBaseAlone)
 		EXPECT_TRUE(appData->SingleUserMode()) << "a scope inside one already held leaves it as it is";
 	}
 	EXPECT_FALSE(appData->SingleUserMode()) << "the outer scope over, the mode is let go";
+}
+
+// The application of an unload is the one the BASE RUNS: its rows are laid out by it, and a load applies what it finds.
+// The studio's edited one went into the file, so an edit saved and not applied yet came up applied in the base made
+// from it (a demo base, 2026-12-26).
+TEST(SingleUserBesideTheHost, TheUnloadCarriesTheApplicationTheBaseRuns)
+{
+	wxInitializer wxInit;
+	if (!wxInit.IsOk())
+		GTEST_SKIP() << "wxBase init failed (no wxApp host)";
+
+	const ibString path = wxFileName::CreateTempFileName(wxT("oes-unload-application"));
+	ASSERT_FALSE(path.IsEmpty());
+	struct Gone {
+		ibString path;
+		~Gone() {
+			ibApplicationInstance::DestroyAppDataEnv();
+			wxRemoveFile(path);
+		}
+	} gone{ path };
+
+	ibApplicationInstance* const base = OpenBase(ibRunMode::eFILE_MODE, /*poolSize=*/4, path);
+	if (base == nullptr)
+		GTEST_SKIP() << "appData env unavailable headless";
+	ibApplicationInstanceScope working(base);
+	ibMetaDataApplicationStorage::CreateApplicationTable();
+	ibMetaDataApplicationStorage::CreateApplicationSaveTable();
+	ibMetaDataApplicationStorage::CreateApplicationSequence();
+	ASSERT_NE(db_query->RunQuery(wxT("CREATE TABLE sys_user (guid TEXT, name TEXT, fullName TEXT)")), -1);
+	ASSERT_NE(db_query->RunQuery(wxT(
+		"CREATE TABLE sys_session ("
+		"session TEXT PRIMARY KEY, userName TEXT, application INTEGER, started TEXT, lastActive TEXT, "
+		"computer TEXT, pid INTEGER, address TEXT, currentActivity TEXT, kind INTEGER, signal TEXT, "
+		"singleUser INTEGER NOT NULL DEFAULT 0, tokenHash TEXT)")), -1);
+	ibApplicationInstance::GetSessionRegistry()->Start();
+
+	ibSessionHolder studio = base->CreateSession(ibSessionKind::Studio);
+	ASSERT_NE(studio.Get(), nullptr);
+	ibSessionScope bound(studio.Get());
+	ibApplicationInstance::GetSessionRegistry()->NotifyAuthenticated(studio.Get());   // let in: the application it edits is made
+
+	ibMetaDataApplicationBase* const edited = studio.Get()->GetMetaData();
+	ASSERT_NE(edited, nullptr);
+	ASSERT_TRUE(edited->IsOpen());
+	ASSERT_NE(edited->GetApplication(), nullptr) << "the studio's application has the base's copy beside it";
+
+	ibValueMetaObject* const draft = edited->CreateMetaObject(g_metaDataToolCLSID, edited->GetRootMetaObject(), false);
+	ASSERT_NE(draft, nullptr);
+	const ibGuid added = draft->GetGuid().GetGuid();
+
+	std::stringstream unload;
+	ASSERT_TRUE(appData->SaveDatabase(unload));
+
+	ibMemoryBuffer application;
+	ibZipReader zip(unload);
+	for (ibString name; zip.GetNextEntry(name); ) {
+		ibMemoryBuffer entry;
+		ASSERT_TRUE(zip.ReadEntry(entry)) << name.ToStdString();
+		if (name == ibT("application"))
+			application = entry;
+	}
+	ASSERT_GT(application.GetDataLen(), 0u);
+
+	const std::shared_ptr<ibMetaDataApplicationFile> carried = ibMetaData::MakeShared<ibMetaDataApplicationFile>();
+	ASSERT_TRUE(carried->LoadApplicationFromBuffer(application));
+	EXPECT_EQ(carried->FindAnyObjectByFilter<ibValueMetaObject>(added), nullptr) << "an edit the base has not taken stays out";
+	EXPECT_NE(edited->FindAnyObjectByFilter<ibValueMetaObject>(added), nullptr) << "…and stays in the studio";
 }
 
 // The base's one user, Claude — in the table a base keeps them in, made by hand as the base was.

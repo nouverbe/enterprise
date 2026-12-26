@@ -246,6 +246,9 @@ Since [v2.0.0-preview.1](v2.0.0-preview.1.md).
   worked in it. Now each takes the mode for its session first and is refused in words while others are in the base -
   from the menu, over MCP and with `--load-database` alike (`ibSingleUserScope`, the one an apply that moves the
   structure takes too). A refused or failed unload leaves no file where it was to go.
+- **An unload holds the application the base runs, not the one open in the studio.** Edits saved and not applied yet went
+  into the file, and the base made from it had them applied, beside records laid out without them. They stay in the
+  studio now: apply them first, or save the application to a file of its own.
 - **A query's `LOCK` is held by the transaction, or with none while its query runs.** `UNLOCK`, a lock's name
   (`LOCK <name> FROM`) and a `TempDataManager` holding a lock past the transaction are gone - the language, the
   query constructor's *Unlock data* and its name box. In a transaction a `LOCK` lives to its end; outside one it is

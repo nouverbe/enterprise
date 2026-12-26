@@ -1659,8 +1659,11 @@ bool ibApplicationInstance::SaveDatabase(std::ostream& out)
 	if (!zip.PutNextEntry(kArchiveFormat) || !zip.Write(bufferFormat.pointer(), bufferFormat.size()))
 		return false;
 
+	// ⭐ THE APPLICATION THE BASE RUNS, not the one being edited: the rows below are laid out by it (DumpDataToBuffer), and
+	// a load applies what it finds here - an edit saved and not applied yet went into the new base applied (2026-12-26).
+	ibMetaDataApplicationBase* const baseline = activeMetaData->GetApplication();
 	ibMemoryBuffer bufferApplication;
-	if (!activeMetaData->SaveApplicationToBuffer(bufferApplication))
+	if (baseline == nullptr || !baseline->SaveApplicationToBuffer(bufferApplication))
 		return false;
 	if (!zip.PutNextEntry(ibT("application")) || !zip.Write(bufferApplication.GetData(), bufferApplication.GetDataLen()))
 		return false;
