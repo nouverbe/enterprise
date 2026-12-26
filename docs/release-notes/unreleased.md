@@ -2197,6 +2197,10 @@ Since [v2.0.0-preview.1](v2.0.0-preview.1.md).
   `BalanceAndTurnovers`: each key of the balance on the side it stands on, added up to the rows the query reads. An
   account whose sub-ledgers stand on both sides shows both in a trial balance, where the folded pair shows their
   difference; keys that net to nothing are still a row when the pair is asked for (#979).
+- **An accounting register's `BalanceAndTurnovers` by document has the interval's boundaries.** The fill method was
+  not read. With `Recorder` or `Record`, `MovementsAndBoundaries` now adds a row of every key at the beginning of the
+  interval and at its end, with the balance it enters and leaves with and no turnovers, so a report by document opens
+  and closes with a balance. The default, `Movements`, and a calendar periodicity answer as before (#985).
 - **A role that restricts a register through another table restricts its readings too.** A `Join` in the restriction was
   refused inside a virtual table's condition.
 - **A calculation register's base sums only the records its reader may read.** `Base<Register>` narrowed the records it

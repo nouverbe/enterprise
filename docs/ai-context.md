@@ -462,6 +462,10 @@ Figures are `<Resource>` + the figure word: `AmountTurnoverDr`, `AmountBalance` 
 `AmountClosingExpandedBalanceCr` (the balance split by its keys: each account dimension and dimension value on the
 side it stands on, added up to the rows read — what a trial balance prints); `AmountTurnover` in `DrCrTurnovers`.
 
+`BalanceAndTurnovers(&From, &To, Recorder, MovementsAndBoundaries, …)` adds to the rows of the documents a row of
+every key at `&From` and at `&To` (no recorder; the balance it enters and leaves with). Left out, the fill method is
+`Movements`; by a calendar period the two are one answer.
+
 **Filters go INSIDE the table's brackets, never into the WHERE around it** — every register's condition is
 applied before the fold, and it takes any predicate (NOT, OR, IN, IN (SELECT), a walk such as
 `NOT Account.OffBalance`).
