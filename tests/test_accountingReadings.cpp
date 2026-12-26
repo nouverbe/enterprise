@@ -494,6 +494,83 @@ TEST_F(AccountingReadings, ExpandedBalance_AKeyThatClosesAtNothing_StillOpensThe
 	EXPECT_EQ(0, rows.front().at(wxT("CloseCr")).GetNumber().Compare(ibNumber(40))) << rows.front().at(wxT("CloseCr")).GetNumber().ToString();
 }
 
+TEST_F(AccountingReadings, ExpandedBalance_WithTheWholeKeyNamed_IsTheRowsOwn)
+{
+	if (!ready) return;
+	ASSERT_NO_FATAL_FAILURE(Post(ibAccountingRecordType::eDebit, wxT("Owes us"), 100));
+	ASSERT_NO_FATAL_FAILURE(Post(ibAccountingRecordType::eCredit, wxT("We owe"), 40));
+
+	// Every account dimension named, and not every figure: a row is one key and splits its own balance.
+	ibString text(wxT("SELECT L.AccountDimension1 AS Who, L.AmountExpandedBalanceDr AS Dr, L.AmountExpandedBalanceCr AS Cr"));
+	for (unsigned int no = 2; no <= reg->GetAccountDimensionCount(); no++)
+		text += ibString::Format(ibT(", L.AccountDimension%u AS Slot%u"), no, no);
+	std::map<ibString, Sides> named;
+	for (const auto& row : Ask(text + ibT(" FROM AccountingRegister.Ledger.Balance() AS L")))
+		named[row.first] = row.second;
+	ASSERT_EQ(named.size(), 2u);
+	ExpectSides(named[wxT("Owes us")], 100, 0, "the one who owes");
+	ExpectSides(named[wxT("We owe")], 0, 40, "the one who is owed");
+}
+
+TEST_F(AccountingReadings, ExpandedBalance_ByRecorderWithBoundaries_CountsADocumentOfTheLastSecond)
+{
+	if (!ready) return;
+	// 10 March: one is shipped 100. 11 March at noon: another ships us 40. 12 March at noon: that one is paid its 40.
+	ASSERT_NO_FATAL_FAILURE(Post(ibAccountingRecordType::eDebit, wxT("Owes us"), 100));
+	ASSERT_NO_FATAL_FAILURE(Post(ibAccountingRecordType::eCredit, wxT("We owe"), 40));
+	ASSERT_NO_FATAL_FAILURE(Post(ibAccountingRecordType::eDebit, wxT("We owe"), 40));
+
+	// The interval begins and ends in the very seconds of two documents: the beginning stands before the one, the end
+	// after the other, though a boundary and its document say one and the same time.
+	const ibDateTime from(2026, 3, 11, 12, 0, 0), to(2026, 3, 12, 12, 0, 0);
+	const std::vector<std::map<ibString, ibValue>> rows = Rows(
+		wxT("SELECT L.Period AS At, L.Recorder AS Doc, L.AmountOpeningExpandedBalanceDr AS OpenDr, L.AmountOpeningExpandedBalanceCr AS OpenCr, ")
+		wxT("L.AmountClosingExpandedBalanceDr AS CloseDr, L.AmountClosingExpandedBalanceCr AS CloseCr ")
+		wxT("FROM AccountingRegister.Ledger.BalanceAndTurnovers(&From, &To, Recorder, MovementsAndBoundaries) AS L"),
+		{ wxT("At"), wxT("Doc"), wxT("OpenDr"), wxT("OpenCr"), wxT("CloseDr"), wxT("CloseCr") },
+		{ { wxT("From"), ibValue(from) }, { wxT("To"), ibValue(to) } });
+	ASSERT_EQ(rows.size(), 4u);
+	for (const std::map<ibString, ibValue>& row : rows) {
+		const bool first = row.at(wxT("At")).GetDate() == from, document = !row.at(wxT("Doc")).IsEmpty();
+		const std::string where = std::string(first ? "the first second, " : "the last second, ") + (document ? "the document" : "the boundary");
+		const int openCr  = !first && document ? 40 : 0;   // what the document of the last second pays off
+		const int closeCr = first && document ? 40 : 0;    // what the document of the first second brings
+		EXPECT_EQ(0, row.at(wxT("OpenDr")).GetNumber().Compare(ibNumber(100))) << where << ": " << row.at(wxT("OpenDr")).GetNumber().ToString();
+		EXPECT_EQ(0, row.at(wxT("OpenCr")).GetNumber().Compare(ibNumber(openCr))) << where << ": " << row.at(wxT("OpenCr")).GetNumber().ToString();
+		EXPECT_EQ(0, row.at(wxT("CloseDr")).GetNumber().Compare(ibNumber(100))) << where << ": " << row.at(wxT("CloseDr")).GetNumber().ToString();
+		EXPECT_EQ(0, row.at(wxT("CloseCr")).GetNumber().Compare(ibNumber(closeCr))) << where << ": " << row.at(wxT("CloseCr")).GetNumber().ToString();
+	}
+}
+
+TEST_F(AccountingReadings, ExpandedBalance_BoundariesOfKeysThatNetToNothing_AreStillRows)
+{
+	if (!ready) return;
+	// 10 and 11 March: 100 on each side. 12 March: 10 more shipped.
+	ASSERT_NO_FATAL_FAILURE(Post(ibAccountingRecordType::eDebit, wxT("Owes us"), 100));
+	ASSERT_NO_FATAL_FAILURE(Post(ibAccountingRecordType::eCredit, wxT("We owe"), 100));
+	ASSERT_NO_FATAL_FAILURE(Post(ibAccountingRecordType::eDebit, wxT("Owes us"), 10));
+
+	const auto ask = [&](const ibString& fill) {
+		return Rows(wxT("SELECT L.Recorder AS Doc, L.AmountOpeningExpandedBalanceDr AS OpenDr, L.AmountClosingExpandedBalanceDr AS CloseDr, ")
+			wxT("L.AmountClosingExpandedBalanceCr AS CloseCr FROM AccountingRegister.Ledger.BalanceAndTurnovers(&From, &To, Recorder, ")
+			+ fill + wxT(") AS L ORDER BY L.Period"),
+			{ wxT("Doc"), wxT("OpenDr"), wxT("CloseDr"), wxT("CloseCr") },
+			{ { wxT("From"), ibValue(ibDateTime(2026, 3, 12, 0, 0, 0)) }, { wxT("To"), ibValue(ibDateTime(2026, 3, 12, 23, 59, 59)) } });
+	};
+	EXPECT_EQ(ask(wxT("Movements")).size(), 1u);
+
+	// The account enters at nothing folded, and with 100 and 100 expanded: the interval opens with them.
+	const std::vector<std::map<ibString, ibValue>> rows = ask(wxT("MovementsAndBoundaries"));
+	ASSERT_EQ(rows.size(), 3u);
+	const int closing[] = { 100, 110, 110 };
+	for (size_t i = 0; i < rows.size(); ++i) {
+		EXPECT_EQ(!rows[i].at(wxT("Doc")).IsEmpty(), i == 1) << i;
+		EXPECT_EQ(0, rows[i].at(wxT("OpenDr")).GetNumber().Compare(ibNumber(i == 2 ? 110 : 100))) << i << ": " << rows[i].at(wxT("OpenDr")).GetNumber().ToString();
+		EXPECT_EQ(0, rows[i].at(wxT("CloseDr")).GetNumber().Compare(ibNumber(closing[i]))) << i << ": " << rows[i].at(wxT("CloseDr")).GetNumber().ToString();
+		EXPECT_EQ(0, rows[i].at(wxT("CloseCr")).GetNumber().Compare(ibNumber(100))) << i << ": " << rows[i].at(wxT("CloseCr")).GetNumber().ToString();
+	}
+}
+
 TEST_F(AccountingReadings, BalanceAndTurnovers_ByRecorderWithBoundaries_OpensAndClosesTheInterval)
 {
 	if (!ready) return;

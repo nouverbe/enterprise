@@ -76,6 +76,7 @@
 #include <unordered_map>   // value-keyed indexes — see ibValueHash / ibValueSeqHash (value.h)
 #include <unordered_set>
 #include <set>
+#include <span>
 
 // ============================================================================
 // The requested breakdown — one kind, a LIST of them, or nothing at all
@@ -1268,6 +1269,7 @@ struct ibAcctRow
 	std::vector<ibValue>         m_key;
 	std::map<ibString, ibValue>  m_figures;
 	size_t                       m_layout = 0;   // which pass's names this key is spelled in
+	int                          m_boundary = 0; // a row at a boundary of the interval: -1 its beginning, 1 its end
 };
 
 // Rows in insertion order, paired with the key tuple that identifies each — declared HERE rather
@@ -1635,7 +1637,7 @@ std::pair<ibQueryExprPtr, ibQueryExprPtr> FoldedPairOnServer(const ibQueryExprPt
 // several keys is not the server's to split (ReadsExpandedBalance, at the gates).
 std::pair<ibQueryExprPtr, ibQueryExprPtr> ExpandedPairOnServer(const ibQueryExprPtr& balance)
 {
-	const ibQueryExprPtr zero = ibConst(ibValue(0.0));
+	const ibQueryExprPtr zero = ibRegTypedZero();   // typed: Firebird has no type for a bare parameter in `? - balance`
 	return { ibCase({ { ibBinOp(ibQueryBinOp::Gt, balance, zero), balance } }, zero),
 	         ibCase({ { ibBinOp(ibQueryBinOp::Lt, balance, zero), ibBinOp(ibQueryBinOp::Sub, zero, balance) } }, zero) };
 }
@@ -2335,6 +2337,17 @@ std::vector<ibString> BalanceKeyNames(const ibValueMetaObjectAccountingRegister*
 	return names;
 }
 
+// Does the query read every column of that key? Then a row is one key — whatever figures it leaves out.
+bool ReadsWholeKey(const ibValueMetaObjectAccountingRegister* reg, ibAcctShape shape,
+                   const std::vector<ibValue>& kinds, const ibQueryReadColumns& read)
+{
+	if (read.m_all)
+		return true;
+	std::vector<ibAcctBreakdownColumn> readLayout, wholeLayout;
+	return BalanceKeyNames(reg, shape, kinds, read, readLayout).size()
+		== BalanceKeyNames(reg, shape, kinds, ibQueryReadColumns(), wholeLayout).size();
+}
+
 // ⭐⭐ THE EXPANDED PAIR — THE BALANCE SPLIT BY ITS KEYS (ibRegFigure::ExpandedBalance).
 //
 // One edge of one figure: the row's signed balance there, its two sides before the fold, and the pair the split
@@ -2382,13 +2395,10 @@ std::vector<ibAcctExpandedFigure> ExpandedFiguresOf(const ibValueMetaObjectAccou
 	return figures;
 }
 
-// Does the query take an expanded figure from a reading it reads only some columns of? Then its rows stand across
-// several keys of the balance, and the split has to be made below them (ExpandBalanceByKeys). A reader of every
-// column has one key on a row.
+// Does the query read an expanded figure? Where it does not read the whole key beside it (ReadsWholeKey), its rows
+// stand across several keys of the balance, and the split has to be made below them (ExpandBalanceByKeys).
 bool ReadsExpandedBalance(const ibValueMetaObjectAccountingRegister* reg, ibAcctShape shape, const ibQueryReadColumns& read)
 {
-	if (reg == nullptr || read.m_all)
-		return false;
 	for (const ibAcctExpandedFigure& figure : ExpandedFiguresOf(reg, shape))
 		for (const ibAcctExpandedEdge* edge : { &figure.m_opening, &figure.m_closing })
 			if (!edge->m_debit.IsEmpty() && (read.Reads(edge->m_debit) || read.Reads(edge->m_credit)))
@@ -2418,6 +2428,33 @@ void ExpandBalanceByRow(ibQueryRamTable& table, const std::vector<ibAcctExpanded
 		}
 }
 
+// ⭐⭐ THE ORDER OF THE MOMENTS — one, for the roll that carries a balance through them and for the split that counts the
+// keys standing at each: the period; within one second the beginning of the interval, the documents by the recorder
+// and the line, the end of the interval (ibAcctRow::m_boundary). Between documents it is the order a TOTALS fold
+// counts moments in (ibMomentBefore), so the row it calls a key's first is the row the roll reached first (2026-09-29).
+bool MomentBefore(std::span<const ibValue> a, int boundaryA, std::span<const ibValue> b, int boundaryB)
+{
+	if (a.empty() || b.empty())
+		return false;
+	if (const ibDateTime atA = a[0].GetDate(), atB = b[0].GetDate(); atA != atB)
+		return atA < atB;
+	if (boundaryA != boundaryB)
+		return boundaryA < boundaryB;
+	const ibValueEqual same;
+	for (size_t i = 1; i < a.size() && i < b.size(); ++i)
+		if (!same(a[i], b[i]))
+			return a[i] < b[i];
+	return false;
+}
+
+// The moments a reading is cut by: the columns that say one, and which of them are a row wherever a balance stands.
+struct ibAcctMoments
+{
+	std::vector<ibString> m_names;                  // the period, then the recorder and the line at their grain
+	bool                  m_everyPeriod = false;    // every period of the calendar
+	bool                  m_boundaries  = false;    // the beginning and the end of the interval, read by document
+};
+
 // ⭐⭐ A ROW ACROSS SEVERAL KEYS takes the split from below it. `byKeys` is the same reading with every column
 // read — one row per key of the balance (and per moment, where the reading is cut by one); `table` is what the
 // query reads. Each key's balance goes to the side it stands on, and the sides are added up over the keys of a
@@ -2431,12 +2468,12 @@ void ExpandBalanceByRow(ibQueryRamTable& table, const std::vector<ibAcctExpanded
 //
 // ⭐ A GROUP THAT NETS TO NOTHING IS STILL A ROW HERE. Two keys standing 100 on opposite sides fold to zero and
 // the reading drops the row; expanded, the group holds 100 and 100. Such a row is added with the pair, the gross
-// sides and zeros in `otherFigures` — where the reading has no row of the group at all, and in any period of a
-// reading that has a row for every period (`everyMoment`).
+// sides and zeros in `otherFigures` — where the reading has no row of the group at all, and at any moment that is a
+// row wherever a balance stands (ibAcctMoments).
 void ExpandBalanceByKeys(ibQueryRamTable& table, const ibQueryRamTable& byKeys,
                          const std::vector<ibString>& keyNames, const std::vector<ibString>& allKeyNames,
-                         const std::vector<ibString>& momentNames, const std::vector<ibAcctExpandedFigure>& figures,
-                         const std::vector<ibString>& otherFigures, bool everyMoment)
+                         const ibAcctMoments& moments, const std::vector<ibAcctExpandedFigure>& figures,
+                         const std::vector<ibString>& otherFigures)
 {
 	if (figures.empty())
 		return;
@@ -2477,7 +2514,7 @@ void ExpandBalanceByKeys(ibQueryRamTable& table, const ibQueryRamTable& byKeys,
 		return values;
 	};
 	const std::vector<ibQueryId> groupOfRow = columnIds(table, keyNames),    groupOfKey = columnIds(byKeys, keyNames);
-	const std::vector<ibQueryId> momentOfRow = columnIds(table, momentNames), momentOfKey = columnIds(byKeys, momentNames);
+	const std::vector<ibQueryId> momentOfRow = columnIds(table, moments.m_names), momentOfKey = columnIds(byKeys, moments.m_names);
 	const std::vector<ibQueryId> keyOfKey = columnIds(byKeys, allKeyNames);
 
 	// A row that keeps a balance says so by having one; the others (a turnovers-only breakdown) are no part of this.
@@ -2486,8 +2523,13 @@ void ExpandBalanceByKeys(ibQueryRamTable& table, const ibQueryRamTable& byKeys,
 		return ofIds.front().m_closing.m_balance != 0 && of.GetCell(row, ofIds.front().m_closing.m_balance).GetType() == TYPE_NUMBER;
 	};
 
-	// One row at its moment: the group's own, or a key's.
-	struct ibAtMoment { std::vector<ibValue> m_moment; bool m_ofKey = false; long m_row = 0; };
+	// One row at its moment: the group's own, or a key's. Read by document, a row with none stands at a boundary of the
+	// interval, and a table holds the rows of a key in the order of their moments: the key's first row is at the
+	// beginning, a later one at the end (`m_boundary`, as ibAcctRow's).
+	struct ibAtMoment { std::vector<ibValue> m_moment; int m_boundary = 0; bool m_ofKey = false; long m_row = 0; };
+	const auto boundaryOf = [](const std::vector<ibValue>& moment, bool firstOfKey) {
+		return moment.size() > 1 && moment[1].IsEmpty() ? (firstOfKey ? -1 : 1) : 0;
+	};
 	struct ibGroup { std::vector<ibAtMoment> m_rows; bool m_read = false; };
 	std::unordered_map<ibAcctKey, size_t, ibValueSeqHash, ibValueSeqEqual> groupNo;
 	std::vector<ibGroup> groups;   // in the order met, so the rows added come out in one order every time
@@ -2500,22 +2542,21 @@ void ExpandBalanceByKeys(ibQueryRamTable& table, const ibQueryRamTable& byKeys,
 	for (long row = 0; row < table.RowCount(); row++)
 		if (keepsBalance(table, row, ids)) {
 			ibGroup& group = groupOf(valuesOf(table, row, groupOfRow));
-			group.m_rows.push_back({ valuesOf(table, row, momentOfRow), false, row });
+			std::vector<ibValue> moment = valuesOf(table, row, momentOfRow);
+			const int boundary = boundaryOf(moment, /*firstOfKey*/ !group.m_read);
+			group.m_rows.push_back({ std::move(moment), boundary, false, row });
 			group.m_read = true;
 		}
+	std::unordered_set<ibAcctKey, ibValueSeqHash, ibValueSeqEqual> met;
 	for (long row = 0; row < byKeys.RowCount(); row++)
-		if (keepsBalance(byKeys, row, keyIds))
-			groupOf(valuesOf(byKeys, row, groupOfKey)).m_rows.push_back({ valuesOf(byKeys, row, momentOfKey), true, row });
-
-	// The order of the moments is the roll's: the period, then the recorder and the line within one second.
-	const auto before = [](const std::vector<ibValue>& a, const std::vector<ibValue>& b) {
-		const ibValueEqual same;
-		for (size_t i = 0; i < a.size() && i < b.size(); ++i) {
-			if (same(a[i], b[i]))
-				continue;
-			return i == 0 ? a[i].GetDate() < b[i].GetDate() : a[i] < b[i];
+		if (keepsBalance(byKeys, row, keyIds)) {
+			std::vector<ibValue> moment = valuesOf(byKeys, row, momentOfKey);
+			const int boundary = boundaryOf(moment, /*firstOfKey*/ met.insert(valuesOf(byKeys, row, keyOfKey)).second);
+			groupOf(valuesOf(byKeys, row, groupOfKey)).m_rows.push_back({ std::move(moment), boundary, true, row });
 		}
-		return false;
+
+	const auto before = [](const ibAtMoment& a, const ibAtMoment& b) {
+		return MomentBefore(a.m_moment, a.m_boundary, b.m_moment, b.m_boundary);
 	};
 
 	// What one key holds at an edge, and what the keys of a group hold together.
@@ -2548,8 +2589,7 @@ void ExpandBalanceByKeys(ibQueryRamTable& table, const ibQueryRamTable& byKeys,
 	std::vector<ibValue> addedCells;
 
 	for (ibGroup& group : groups) {
-		std::stable_sort(group.m_rows.begin(), group.m_rows.end(),
-			[&before](const ibAtMoment& a, const ibAtMoment& b) { return before(a.m_moment, b.m_moment); });
+		std::stable_sort(group.m_rows.begin(), group.m_rows.end(), before);
 
 		// Every key of the group enters with what its first row opens with.
 		std::unordered_map<ibAcctKey, std::vector<ibHeld>, ibValueSeqHash, ibValueSeqEqual> holds;
@@ -2568,7 +2608,7 @@ void ExpandBalanceByKeys(ibQueryRamTable& table, const ibQueryRamTable& byKeys,
 
 		for (size_t first = 0; first < group.m_rows.size(); ) {
 			size_t last = first + 1;
-			while (last < group.m_rows.size() && !before(group.m_rows[first].m_moment, group.m_rows[last].m_moment))
+			while (last < group.m_rows.size() && !before(group.m_rows[first], group.m_rows[last]))
 				++last;
 
 			const std::vector<ibSides> opening = sides;
@@ -2614,7 +2654,7 @@ void ExpandBalanceByKeys(ibQueryRamTable& table, const ibQueryRamTable& byKeys,
 						table.SetCell(group.m_rows[i].m_row, addedIds[c], addedCells[c]);
 				}
 			}
-			else if (keyRow >= 0 && (everyMoment || !group.m_read)) {
+			else if (keyRow >= 0 && (!group.m_read || moments.m_everyPeriod || (moments.m_boundaries && group.m_rows[first].m_boundary != 0))) {
 				bool stands = false;
 				for (size_t f = 0; f < figures.size(); ++f)
 					for (const ibSides& of : { opening[f], sides[f] })
@@ -2628,7 +2668,7 @@ void ExpandBalanceByKeys(ibQueryRamTable& table, const ibQueryRamTable& byKeys,
 							addedIds.push_back(groupOfRow[c]);
 							addedCells.push_back(byKeys.GetCell(keyRow, groupOfKey[c]));
 						}
-					for (size_t c = 0; c < momentNames.size(); ++c)
+					for (size_t c = 0; c < momentOfRow.size(); ++c)
 						if (momentOfRow[c] != 0) {
 							addedIds.push_back(momentOfRow[c]);
 							addedCells.push_back(group.m_rows[first].m_moment[c]);
@@ -2936,15 +2976,17 @@ ibQueryRamTable ibValueMetaObjectAccountingRegister::ComputeBalance(
 
 	PourRows(retTable, layouts, rows);
 
-	// ⭐ AND THE EXPANDED PAIR, AFTER THE FOLD — the split of the balance by its keys. A reader of every column has
-	// one key on a row and the row splits itself. A query that reads fewer and names the pair has rows across
-	// several keys: the reading is asked once more with every column read, and the split is added up from there
-	// (ExpandBalanceByKeys). A query that does not name the pair pays for neither.
+	// ⭐ AND THE EXPANDED PAIR, AFTER THE FOLD — the split of the balance by its keys. A query that reads the whole key
+	// has one key on a row and the row splits itself. One that reads less has rows across several keys: the reading
+	// is asked once more with every column read, and the split is added up from there (ExpandBalanceByKeys). A query
+	// that does not name the pair pays for neither.
+	if (!ReadsExpandedBalance(this, ibAcctShape::Balance, read))
+		return retTable;
 	const std::vector<ibAcctExpandedFigure> expanded = ExpandedFiguresOf(this, ibAcctShape::Balance);
-	if (read.m_all) {
+	if (ReadsWholeKey(this, ibAcctShape::Balance, kindsDr, read)) {
 		ExpandBalanceByRow(retTable, expanded);
 	}
-	else if (ReadsExpandedBalance(this, ibAcctShape::Balance, read)) {
+	else {
 		const ibQueryRamTable byKeys = ComputeBalance(bound, accountDr, accountCr, kindsDr, kindsCr, filter, condition, ibQueryReadColumns());
 		std::vector<ibAcctBreakdownColumn> readLayout, wholeLayout;
 		std::vector<ibString> folded;
@@ -2953,7 +2995,7 @@ ibQueryRamTable ibValueMetaObjectAccountingRegister::ComputeBalance(
 		ExpandBalanceByKeys(retTable, byKeys,
 			BalanceKeyNames(this, ibAcctShape::Balance, kindsDr, read, readLayout),
 			BalanceKeyNames(this, ibAcctShape::Balance, kindsDr, ibQueryReadColumns(), wholeLayout),
-			/*momentNames*/ {}, expanded, folded, /*everyMoment*/ false);
+			ibAcctMoments(), expanded, folded);
 	}
 	return retTable;
 }
@@ -3864,7 +3906,6 @@ ibQueryRamTable ibValueMetaObjectAccountingRegister::ComputeBalanceAndTurnover(
 	// beginning what it enters with, at the end (below) what it leaves with, turnovers nothing. By a calendar
 	// period every period where a balance stands is a row already, and the word changes nothing there.
 	const bool boundaries = fill == eTurnoverMovementsAndBoundaries && withPeriod && fold.FromMovements();
-	std::unordered_map<size_t, int> boundaryOf;   // row -> -1 the beginning, +1 the end: where it stands among the rows of its second
 	for (const auto& entry : openingByKey) {
 		if (byKey.contains(entry.first) && !(boundaries && atBeginning))
 			continue;
@@ -3888,7 +3929,7 @@ ibQueryRamTable ibValueMetaObjectAccountingRegister::ComputeBalanceAndTurnover(
 			byKey[entry.first].push_back(rows.size() - 1);
 			balanceless.push_back(false);
 			if (atBeginning)
-				boundaryOf[rows.size() - 1] = -1;
+				out.m_boundary = -1;
 		}
 		for (const auto resource : GetResourceArrayObject()) {
 			if (resource == nullptr)
@@ -4041,11 +4082,11 @@ ibQueryRamTable ibValueMetaObjectAccountingRegister::ComputeBalanceAndTurnover(
 				continue;
 			ibAcctRow added = rows[group.second.front()].second;   // the key as it stands on a row that exists
 			added.m_figures.clear();
+			added.m_boundary = 1;
 			for (size_t i = slot; i < added.m_key.size(); ++i)
 				added.m_key[i] = i == slot ? end.m_date : ibValue();   // the end, and no document
 			ibAcctKey identity = group.first;
 			identity.push_back(end.m_date);
-			boundaryOf[rows.size()] = 1;
 			group.second.push_back(rows.size());
 			rows.push_back({ identity, std::move(added) });
 			balanceless.push_back(false);
@@ -4055,9 +4096,8 @@ ibQueryRamTable ibValueMetaObjectAccountingRegister::ComputeBalanceAndTurnover(
 	// ⭐⭐ POURED IN THE ORDER THE ROLL NEEDS — every row of one balance key together, and the periods
 	// of a key ascending. The running step is sequential by nature (a period's opening IS the previous
 	// period's closing), and the order a GROUP BY answers in is the engine's business, not a promise.
-	const size_t periodSlot = withPeriod ? keyColumns.size() : rowColumns.size();
-	const auto periodOf = [&](const ibAcctRow& row) {
-		return periodSlot < row.m_key.size() ? row.m_key[periodSlot].GetDate() : ibDateTime();
+	const auto momentOf = [&](const ibAcctRow& row) {   // the slots after the balance key: the period, the recorder, the line
+		return std::span<const ibValue>(row.m_key).subspan(std::min(keyColumns.size(), row.m_key.size()));
 	};
 
 	ibAcctRowList ordered;
@@ -4068,25 +4108,9 @@ ibQueryRamTable ibValueMetaObjectAccountingRegister::ComputeBalanceAndTurnover(
 	for (auto& group : byKey) {
 		if (withPeriod)
 			std::stable_sort(group.second.begin(), group.second.end(), [&](size_t a, size_t b) {
-				if (periodOf(rows[a].second) != periodOf(rows[b].second))
-					return periodOf(rows[a].second) < periodOf(rows[b].second);
-				// A boundary row stands before every document of the beginning's second, and after every one of
-				// the end's.
-				const auto boundA = boundaryOf.find(a), boundB = boundaryOf.find(b);
-				const int edgeA = boundA != boundaryOf.end() ? boundA->second : 0;
-				const int edgeB = boundB != boundaryOf.end() ? boundB->second : 0;
-				if (edgeA != edgeB)
-					return edgeA < edgeB;
-				// …and at movement grain within one second by the recorder, then the line (the slots after the
-				// period): the order a TOTALS fold counts moments in (ibMomentBefore), so the row it calls a key's
-				// first is the row the roll reached first (2026-09-29).
-				const std::vector<ibValue>& ka = rows[a].second.m_key;
-				const std::vector<ibValue>& kb = rows[b].second.m_key;
-				const ibValueEqual same;
-				for (size_t i = periodSlot + 1; i < ka.size() && i < kb.size(); ++i)
-					if (!same(ka[i], kb[i]))
-						return ka[i] < kb[i];
-				return false;
+				const ibAcctRow& ra = rows[a].second;
+				const ibAcctRow& rb = rows[b].second;
+				return MomentBefore(momentOf(ra), ra.m_boundary, momentOf(rb), rb.m_boundary);
 			});
 		for (const size_t member : group.second) {
 			ordered.push_back(std::move(rows[member]));
@@ -4265,13 +4289,19 @@ ibQueryRamTable ibValueMetaObjectAccountingRegister::ComputeBalanceAndTurnover(
 	// ⭐ AND THE EXPANDED PAIRS OF THE TWO EDGES, as the balance reading makes its own (ComputeBalance): a row that
 	// is one key splits itself, and rows across several keys take the split from the same reading with every
 	// column read — by moment, where this one is cut by one.
+	if (!ReadsExpandedBalance(this, ibAcctShape::BalanceAndTurnovers, read))
+		return retTable;
 	const std::vector<ibAcctExpandedFigure> expanded = ExpandedFiguresOf(this, ibAcctShape::BalanceAndTurnovers);
-	if (read.m_all) {
+	if (ReadsWholeKey(this, ibAcctShape::BalanceAndTurnovers, kindsDr, read)) {
 		ExpandBalanceByRow(retTable, expanded);
 	}
-	else if (ReadsExpandedBalance(this, ibAcctShape::BalanceAndTurnovers, read)) {
+	else {
 		const ibQueryRamTable byKeys = ComputeBalanceAndTurnover(begin, end, accountDr, accountCr, kindsDr, kindsCr,
 			filter, fold, fill, condition, ibQueryReadColumns());
+		ibAcctMoments moments;
+		moments.m_names.assign(rowColumns.begin() + static_cast<std::ptrdiff_t>(keyColumns.size()), rowColumns.end());
+		moments.m_everyPeriod = everyPeriod;
+		moments.m_boundaries  = boundaries;
 		std::vector<ibAcctBreakdownColumn> wholeLayout;
 		std::vector<ibString> folded;
 		for (const auto resource : GetResourceArrayObject()) {
@@ -4284,8 +4314,7 @@ ibQueryRamTable ibValueMetaObjectAccountingRegister::ComputeBalanceAndTurnover(
 		}
 		ExpandBalanceByKeys(retTable, byKeys, keyColumns,
 			BalanceKeyNames(this, ibAcctShape::BalanceAndTurnovers, kindsDr, ibQueryReadColumns(), wholeLayout),
-			std::vector<ibString>(rowColumns.begin() + static_cast<std::ptrdiff_t>(keyColumns.size()), rowColumns.end()),
-			expanded, folded, /*everyMoment*/ everyPeriod);
+			moments, expanded, folded);
 	}
 
 	return retTable;
@@ -5795,7 +5824,7 @@ bool ibAcctBalanceQueryable::CanReadOnServer() const
 
 	// AN EXPANDED PAIR OVER ROWS ACROSS SEVERAL KEYS is added up from the reading with every column read
 	// (ExpandBalanceByKeys); the statement here answers rows of one key.
-	if (ReadsExpandedBalance(m_reg, m_shape, m_read))
+	if (ReadsExpandedBalance(m_reg, m_shape, m_read) && !ReadsWholeKey(m_reg, m_shape, m_kindsDr, m_read))
 		return false;
 
 	// The fold by account type is a join to the chart, so the chart has to be there and readable.
@@ -6020,7 +6049,7 @@ bool ibAcctBalanceAndTurnoverQueryable::CanReadOnServer() const
 		return false;               // the credit kinds belong to a paired row, which this reading does not publish
 	if (!m_condition.IsEmpty())
 		return false;               // its slot half is built per side
-	if (ReadsExpandedBalance(m_reg, m_shape, m_read))
+	if (ReadsExpandedBalance(m_reg, m_shape, m_read) && !ReadsWholeKey(m_reg, m_shape, m_kindsDr, m_read))
 		return false;               // rows across several keys — see the balance reading's gate
 
 	// RECORDER / LINE: no fold discards them now — each movement opens where the one before it closed, a window along
