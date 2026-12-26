@@ -307,6 +307,8 @@ TEST(SpreadsheetDocument, LocalisedText_WithoutTheLastSemicolon)
 	EXPECT_EQ(wxT("Iyun"), ibLocalization::GetTranslateGetRawLocText(wxT("ru"), wxT("en = 'June'; ru = 'Iyun'")));   // the last one is found
 	EXPECT_EQ(wxT("June"), ibLocalization::GetTranslateGetRawLocText(wxT("en"), wxT("ru = 'Iyun'; en = 'June'")));   // …whichever it is
 	EXPECT_FALSE(ibLocalization::IsLocalizationString(wxT("June")));
+	EXPECT_TRUE(ibLocalization::IsLocalizationString(wxT("en = '';")));
+	EXPECT_FALSE(ibLocalization::IsLocalizationString(wxT("NFD=2;"))) << "a format: its value is in no quotes";
 }
 
 // An unknown token disappears rather than staying on the page as `[Whoever]`.

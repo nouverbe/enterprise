@@ -2202,6 +2202,8 @@ Since [v2.0.0-preview.1](v2.0.0-preview.1.md).
   interval kept a row for every key settled before it: no balance at either end and no turnover between.
 - **A Firebird result's column is found by its whole name.** The driver read 31 characters of a name, so a longer one was
   "not found in the resultset" and what it held was read as nothing.
+- **A format with a `;` after an unquoted code is read.** `NFD=2;` and `NFD=2; DF='yyyy.MM'` were taken for a text in
+  several languages and read as no format.
 - **A column the database did not return is a refusal, not an empty value.** A read whose statement lacked a column gave
   that column's empty value on every row - a zero, a blank date - and said nothing; it now stops and names the column. A
   single stored value its column cannot hold still reads as empty, with the rest of the row as it is.

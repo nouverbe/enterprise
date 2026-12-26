@@ -971,7 +971,8 @@ TEST(SheetParameters, FillTakesAStructuresFieldsByName)
 	for (const auto& [name, value] : { std::pair<ibString, ibString>(ibT("Extra"), ibT("x")), std::pair<ibString, ibString>(ibT("Total"), ibT("42.50")) }) {
 		ibValue key(name), held(value);
 		ibValue* insert[] = { &key, &held, nullptr };
-		ASSERT_TRUE(structure.CallAsProc(structure.FindMethod(ibT("Insert")), insert, 2));
+		ibValue nothing;
+		ASSERT_TRUE(structure.CallAsFunc(structure.FindMethod(ibT("Insert")), nothing, insert, 2));
 	}
 
 	ibValue parameters;

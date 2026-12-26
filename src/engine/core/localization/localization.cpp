@@ -160,6 +160,10 @@ bool ibLocalization::IsLocalizationString(const ibString& strRawLocale)
 			continue;
 		}
 		else if (open_text && !open_symbol && c == ibT(';')) {
+			// ⭐ A LANGUAGE'S TEXT STANDS IN QUOTES, an empty one too (GetRawLocText). `NFD=2; DF='yyyy.MM'` is a format:
+			// taken for two languages, the text of the first was nothing, and the format was read as empty (2026-12-26).
+			if (!closed)
+				return false;
 			open_text = open_symbol = false;
 			success = true;
 			continue;

@@ -2135,8 +2135,10 @@ void ibDataDBComposer::EnsureAst()
 	m_rendered.m_ast = ParseComposed(text, m_rendered.m_package);
 	if (m_rendered.m_ast == nullptr)
 		ibBackendException::Error(_("Composer: the rendered query failed to parse"));
-	// Rows read as they are: the author's query one level down is told which of its rows is which (FromText).
-	if (m_rendered.m_ast->m_from.m_subquery && !m_rendered.m_ast->m_hasTotals)
+	// The author's query one level down is told which of its rows is which (FromText) — read by pages and folded alike: a
+	// heading over that key is the row itself, and a folder a filter left out has its own fields from it. Told to a flat
+	// read alone, the tree of a list over a join showed its folders with not a word in them (2026-12-26).
+	if (m_rendered.m_ast->m_from.m_subquery)
 		m_rendered.m_ast->m_from.m_subquery->m_rowKey = m_rowKey;
 
 	// ⭐ THE USER'S FILTER IS BUILT HERE, out of the section they set — and it REPLACES the

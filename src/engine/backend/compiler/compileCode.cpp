@@ -1676,10 +1676,11 @@ bool ibCompileCode::ParseFunctionSignature(ibCompileContext* context,
 	}
 	// ⭐ ANOTHER LANGUAGE'S WORD WHERE THE MODIFIER STANDS - `Procedure Fill() Export {` - was read as the body, one
 	// statement of no braces, and refused "Symbol expected '='": true, and no help to someone sure of the word (an
-	// assistant's, run after run, 2026-12-26). No statement begins with a name and a `{`, nor with two names.
+	// assistant's, run after run, 2026-12-26). No statement begins with a name and a `{`, and one that begins with two
+	// names declares a variable of a type (IsTypeVar): `Number total = 0;`.
 	// Not a lambda's: its body may be a name alone, what follows it the code round it.
 	if (!IsReturnLambda(functionContext->m_numReturn) && m_numCurrentCompile + 2 < m_translateCode.GetLexCount()
-		&& m_translateCode.GetLexAt(m_numCurrentCompile + 1).m_lexType == IDENTIFIER) {
+		&& m_translateCode.GetLexAt(m_numCurrentCompile + 1).m_lexType == IDENTIFIER && !IsTypeVar()) {
 		const ibLexem& next = m_translateCode.GetLexAt(m_numCurrentCompile + 2);
 		if (next.m_lexType == IDENTIFIER || (next.m_lexType == DELIMITER && next.m_numData == '{')) {
 			Refuse(ibScriptError_Keyword, s_listKeyWord[KEY_PUBLIC].m_strKeyWord);
