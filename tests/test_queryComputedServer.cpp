@@ -513,19 +513,16 @@ MetaColFixture MakeMetaColTable(ibDatabaseLayerSQLite& db, const ibString& table
 } // namespace
 
 // =============================================================================
-// A CELL WHOSE TAG THE RESULT DOES NOT CARRY reads as the column's TYPED EMPTY value, and `false`.
+// A CELL WHOSE TAG THE RESULT DOES NOT CARRY IS REFUSED, the column named.
 //
-// That is ibColumnCodec::ReadValue's documented answer to "field not in the result set": a caller that
-// projected one field of a metadata column (a MAX over its date, say) and read it back through the column.
+// A caller that projected one field of a metadata column (a MAX over its date, say) and read it back through the
+// column asks for what the answer does not have. It got the column's typed empty value and `false`, which nobody
+// asked: a sequence's border was lost that way, and an accounting balance came back as zeros (2026-12-26).
 //
-// 🛑 It was an ACCESS VIOLATION in a process with no active application. The codec built the empty value
-// with AdjustValue(type) and left the metadata it had been handed behind, so AdjustValue went to
-// `activeMetaData->` - which a headless tool before it opens a base, and every test here, does not have.
-// Where an application IS active the same line quietly used THAT one instead of the caller's - wrong for a
-// second application held beside it (compare / merge, an external data tool). Found through a sequence's
-// border, whose retreat read a lone MAX this way: on a file base it lost the border, under a test it crashed.
+// 🛑 With no active application, as here and in a tool before it opens a base: building that empty value went to
+// `activeMetaData->` and crashed.
 // =============================================================================
-TEST_F(ComputedServerFix, Codec_ACellWhoseTagIsNotInTheResultReadsAsTheTypedEmptyValue)
+TEST_F(ComputedServerFix, Codec_ACellWhoseTagIsNotInTheResultIsRefusedByName)
 {
 	if (!ready) return;
 
@@ -540,12 +537,14 @@ TEST_F(ComputedServerFix, Codec_ACellWhoseTagIsNotInTheResultReadsAsTheTypedEmpt
 	ibQueryResult rs = q.Execute();
 	ASSERT_TRUE(rs.Next());
 
-	ibValue value(ibNumber(7));   // anything but what it must become
-	bool read = true;
-	ASSERT_NO_THROW(read = ibColumnCodec::ReadValue(region->GetPhysicalName(), *region, /*metaData*/ nullptr, value, rs));
-	EXPECT_FALSE(read) << "the cell was not read - the caller is told so";
-	EXPECT_EQ(value.GetType(), ibValueTypes::TYPE_STRING) << "the column's typed empty value, not what was there before";
-	EXPECT_TRUE(value.GetString().IsEmpty());
+	ibValue value;
+	try {
+		ibColumnCodec::ReadValue(region->GetPhysicalName(), *region, /*metaData*/ nullptr, value, rs);
+		FAIL() << "a column the answer does not have was read";
+	}
+	catch (const ibCoreException& err) {
+		EXPECT_NE(err.GetErrorDescription().Find(region->GetName()), ibNOT_FOUND) << err.GetErrorDescription().ToStdString();
+	}
 }
 
 TEST_F(ComputedServerFix, In_MetadataColumnFoldsCompositeEquality)
